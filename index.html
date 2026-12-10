@@ -592,12 +592,41 @@ $('#gSave').onclick=async()=>{G.a=$('#gA').value.trim();G.u=$('#gK').value.trim(
 $('#gClr').onclick=()=>{G.a='';$('#gA').value='';SV('oa','');G.u='http://localhost:11434';G.m='llama3.2';$('#gK').value=G.u;$('#gM').value=G.m;SV('ou',G.u);SV('om',G.m);hist=[];gst();say('AI settings reset.')};
 
 const runC=()=>{const v=$('#ci').value;$('#ci').value='';if(agentConv&&v.trim()){try{agentConv.sendUserMessage(v.trim());log('🎤 '+v.trim())}catch(e){cmd(v)}return}cmd(v)};$('#go').onclick=runC;$('#ci').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runC()}};
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;const WK=/\b(?:hey|hay|hi|ok|okay|hello)\s+(?:ava|aava|ahva|eva|ayva|abha|aba|ah\s?va)\b[\s,.:!?-]*/i;
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;const lev=(a,b)=>{const m=[];for(let i=0;i<=a.length;i++)m[i]=[i];for(let j=1;j<=b.length;j++)m[0][j]=j;for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)m[i][j]=Math.min(m[i-1][j]+1,m[i][j-1]+1,m[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return m[a.length][b.length]};
+/* Fuzzy "Hey Ava": speech engines turn it into eva/abba/over/ana/awa/... so match by sound-alike, not exact spelling */
+const HEYW=/^(?:hey|hay|haye|hi|hii|hai|hei|hiya|hello|hallo|ok|okay)$/;
+const AVAS=new Set(['ava','aava','ahva','eva','ayva','abha','aba','abba','alva','aiva','awa','ave','ova','ever','over','aver','ewa','iva','aja']);
+const isAva=w=>AVAS.has(w)||lev(w,'ava')<=1||/^[aeo][vwb][aeiou]h?$/.test(w);
+const wkFind=t=>{
+ t=String(t||'');
+ const dv=/(?:\u0939\u0947|\u0939\u0947\u092f|\u0939\u093e\u092f|\u0939\u0948\u0932\u094b|\u0939\u0947\u0932\u094b|\u0913\u0915\u0947)[\s,.]*(?:\u0905\u0935\u093e|\u0906\u0935\u093e|\u090f\u0935\u093e|\u0907\u0935\u093e|\u0910\u0935\u093e|\u0906\u0935|\u0905\u0935)/.exec(t);
+ if(dv)return{s:dv.index,e:dv.index+dv[0].length};
+ const re=/[a-z\u00c0-\u024f']+/gi,tk=[];let m;
+ while((m=re.exec(t)))tk.push({w:m[0].toLowerCase().replace(/'/g,''),s:m.index,e:m.index+m[0].length});
+ for(let i=0;i<tk.length;i++){
+  const w=tk[i].w;
+  if(/^(?:hey|hay|hi|hai|hello|ok|okay)(?:ava|eva|ova|awa|aba|abha|aiva|alva)$/.test(w)||/^h[ey]+[vwb]a$/.test(w))return{s:tk[i].s,e:tk[i].e};
+  if(HEYW.test(w)&&tk[i+1]&&isAva(tk[i+1].w))return{s:tk[i].s,e:tk[i+1].e};
+  if(i===0&&(w==='ava'||w==='eva'))return{s:tk[i].s,e:tk[i].e};
+ }
+ return null;
+};
+const WK={test:t=>!!wkFind(t)};
+const stripWake=t=>{const f=wkFind(t);if(!f)return t;const a=t.slice(f.e).replace(/^[\s,.:!?-]+/,'').trim(),b=t.slice(0,f.s).trim();return(b+' '+a).trim()};
+let wokeT=0;
 const micUI=on=>$('#mic').classList.toggle('on',!!on);
 let ac;const chime=()=>{try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=880;g.gain.value=.08;o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+.12)}catch(e){}};
 const WIN=10*1000,FOL=0; /* WIN = wait for you to start after a bare 'Hey Ava'; FOL = extra listening time after an answer (0 = sleep right away) */const wake=()=>{awake=Date.now()+WIN;micUI(1);chime();log("I'm listening… (10 sec)")};
 setInterval(()=>{if(awake&&!ttsBusy&&Date.now()>=awake){awake=0;micUI(0);log("Asleep. Say 'Hey Ava' to wake me.")}},5000);
-let rec=null,lis=false,awake=0,recRun=0,ttsBusy=false,micUnlocked=false;
+let rec=null,lis=false,awake=0,recRun=0,ttsBusy=false,micUnlocked=false,lastAct=Date.now();
+/* Hard-reset the recogniser. After TTS plays, Chrome often leaves the session alive but deaf (no onend fires,
+   so recRun stays 1 and nothing restarts it). abort()+start() always brings it back. */
+const kick=()=>{
+ if(!lis)return;
+ lastAct=Date.now();recRun=0;
+ try{rec&&rec.abort()}catch(e){}
+ setTimeout(()=>{if(lis&&!recRun){try{initRec().start()}catch(e){}}},350);
+};
 const stopL=m=>{lis=false;awake=0;$('#mic').classList.remove('on','lis');try{rec&&rec.stop()}catch(e){}recRun=0;if(m)say(m)};
 
 // Track when TTS is speaking WITHOUT stopping or recreating SpeechRecognition
@@ -609,10 +638,15 @@ if(typeof say==='function'){
   const done=()=>{if(ttsBusy){ttsBusy=false;if(awake&&FOL){awake=Date.now()+FOL;micUI(1);log('Listening for a follow-up ('+FOL/1000+' sec)…')}else{if(awake){awake=0;micUI(0)}if(lis&&!ask)log("Asleep. Say 'Hey Ava' to wake me.")}}};
   setTimeout(done,Math.min(14000,Math.max(1800,(String(t||'').length)*65)));
   try{
+   const t0=Date.now();let sp=false;
    const checkEnd=setInterval(()=>{
-    if(!speechSynthesis.speaking&&!elPlaying){clearInterval(checkEnd);done()}
+    const on=speechSynthesis.speaking||elPlaying;
+    if(on){sp=true;return}
+    if(!sp&&Date.now()-t0<1500)return; /* speech has not started yet - keep waiting */
+    clearInterval(checkEnd);done();
+    if(sp&&lis&&!agentOn&&!awake)setTimeout(()=>{if(!awake)kick()},400); /* TTS finished: revive the microphone */
    },250);
-   setTimeout(()=>clearInterval(checkEnd),15000);
+   setTimeout(()=>clearInterval(checkEnd),60000);
   }catch(e){}
   return res;
  };
@@ -621,23 +655,31 @@ if(typeof say==='function'){
 const initRec=()=>{
  if(rec)return rec;
  rec=new SR();
- rec.lang='en-US';
+ rec.lang='en-IN';
  rec.continuous=true;
  rec.interimResults=true;
  rec.maxAlternatives=5;
- rec.onstart=()=>{recRun=1;micUnlocked=true;if(Date.now()>=awake&&!ask)log("Asleep. Say 'Hey Ava' to wake me.")};
- rec.onaudiostart=()=>{recRun=1};
- rec.onspeechstart=()=>{if(awake&&Date.now()<awake)awake=Date.now()+20000;if(awake||ask)log('Hearing you…')};
+ rec.onstart=()=>{recRun=1;lastAct=Date.now();micUnlocked=true;if(Date.now()>=awake&&!ask)log("Asleep. Say 'Hey Ava' to wake me.")};
+ rec.onaudiostart=()=>{recRun=1;lastAct=Date.now()};
+ rec.onspeechstart=()=>{lastAct=Date.now();if(awake&&Date.now()<awake)awake=Date.now()+20000;if(awake||ask)log('Hearing you…')};
  rec.onresult=e=>{
-  const r=e.results[e.results.length-1];
+  lastAct=Date.now();
+  for(let i=e.resultIndex;i<e.results.length;i++)handleRes(e.results[i]);
+ };
+ const handleRes=r=>{
   let tx=(r[0]?.transcript||'').trim();
   for(let i=1;i<r.length;i++){
    const alt=(r[i]?.transcript||'').trim();
    if(!WK.test(tx)&&WK.test(alt)){tx=alt;break}
   }
   const ENG=t=>!/[^\u0000-\u024F\u2000-\u206F\s]/.test(t);
-  if(!ENG(tx)){return}
-  if(!r.isFinal){if(awake&&Date.now()<awake)awake=Math.max(awake,Date.now()+8000);if(awake||ask)log('🎤 '+tx);return}
+  if(!ENG(tx)&&!WK.test(tx)){return}
+  if(!r.isFinal){
+   if(awake&&Date.now()<awake)awake=Math.max(awake,Date.now()+8000);
+   if(awake||ask)log('🎤 '+tx);
+   else if(!ttsBusy&&!elPlaying&&!speechSynthesis.speaking)log('👂 '+tx+"  (waiting for 'Hey Ava')");
+   if(!ask&&Date.now()>=awake&&!ttsBusy&&!elPlaying&&!speechSynthesis.speaking&&WK.test(tx)&&!stripWake(tx)&&Date.now()-wokeT>3000){wokeT=Date.now();wake()}
+   return}
   if(!tx)return;
 
   // Ignore AI's own voice unless user explicitly says "Hey Ava" to interrupt
@@ -648,9 +690,9 @@ const initRec=()=>{
   if(WK.test(tx)){
    stopSpeech();
    ttsBusy=false;
-   c=tx.replace(WK,'').trim();
+   c=stripWake(tx).trim();
    if(agStandby&&!agentOn&&EL.a){agentStart(c);return}
-   if(!c){wake();return}
+   if(!c){if(Date.now()-wokeT<4000&&awake){awake=Date.now()+WIN;return}wake();return}
   }else if(!(ask||Date.now()<awake||(pl&&/^(stop|pause)\b/i.test(tx)))){
    log('Heard: '+tx+" (say 'Hey Ava' first)");return;
   }
@@ -693,7 +735,10 @@ $('#mic').onclick=async()=>{
 };
 
 ['pointerdown','keydown','touchstart'].forEach(ev=>addEventListener(ev,()=>{try{speechSynthesis.resume()}catch(e){}if(pend){const t=pend;pend=null;say(t)}},{passive:true}));
-setInterval(()=>{if(lis&&!recRun){try{initRec().start()}catch(e){}}},1000);
+setInterval(()=>{
+ if(lis&&!recRun){try{initRec().start()}catch(e){}}
+ else if(lis&&recRun&&!awake&&!ask&&!ttsBusy&&!agentOn&&Date.now()-lastAct>40000)kick();
+},1000);
 let askO=null,askT=0;setInterval(()=>{if(ask!==askO){askO=ask;askT=Date.now()}else if(ask&&Date.now()-askT>30000){ask=null;askO=null;micUI(0);log("Timed out. Say 'Hey Ava' to start again.")}},1000);
 elInit();const autoMic=()=>{if(SR&&!lis)$('#mic').click()};
 try{navigator.permissions.query({name:'microphone'}).then(p=>{if(p.state!=='denied')autoMic()}).catch(autoMic)}catch(e){autoMic()}
